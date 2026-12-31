@@ -16,7 +16,8 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass, fields
 
-import numpy as np
+# numpy só é importado onde se gera som: o modelo do ritmo usa este módulo e precisa abrir sem ele
+# (é assim que os testes do plugin rodam).
 
 NOME = "BAIXO TOP"
 NOME_ANTIGO_24 = "TOP -24"       # segundo timbre do pacote de testes: hoje é o BAIXO TOP com oitava -2
@@ -69,6 +70,7 @@ def frequencia(nota: int, oitava: int = 0) -> float:
 
 def curva_release(resto):
     """resto: 1 (acabou de soltar) a 0 (fim). Devolve o ganho, de 1 a 0."""
+    import numpy as np
     piso = math.exp(-CURVA_RELEASE)
     return (np.exp(-CURVA_RELEASE * (1.0 - resto)) - piso) / (1.0 - piso)
 
@@ -83,7 +85,8 @@ class OsciladorBaixoTop:
             hz /= 2
         self.passo, self.sr, self.aj = 2.0 * math.pi * hz / sr, sr, aj
 
-    def bloco(self, inicio: int, n: int) -> np.ndarray:
+    def bloco(self, inicio: int, n: int):
+        import numpy as np
         i = np.arange(inicio, inicio + n, dtype=np.float64)
         t = i / self.sr
         a = self.aj
