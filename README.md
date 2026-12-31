@@ -18,7 +18,7 @@ Aba **Actions** → execução mais recente com ✅ → seção *Artifacts* →
 `EstudioRitmos-VST3-Windows` (ou `-Mac`).
 
 ## Testes automáticos (rodam a cada envio)
-1. Programa Python: 71 testes (acordes, detecção de bateria, tocador, exportação, som, BAIXO TOP).
+1. Programa Python: 72 testes (acordes, detecção de bateria, tocador, exportação, som, BAIXO TOP).
 2. Motor C++ comparado ao Python, evento por evento (inclui estilo Yamaha real, valsa 3/4 com camadas e estilo Korg em MIDI).
 3. O `.vst3` carregado num host que simula o Cubase (tempo, play/stop, acordes, salto de posição),
    em 4 tamanhos de buffer, conferido contra o motor Python (±1 amostra).

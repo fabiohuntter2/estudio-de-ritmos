@@ -220,6 +220,19 @@ class TesteRitmo(unittest.TestCase):
             self.assertLess(fim[2], fim[0] / 3)
 
 
+    def test_release_longo_nao_e_cortado_no_wav(self):
+        """O WAV tem de terminar junto com a cauda da última nota, sem corte seco."""
+        with tempfile.TemporaryDirectory() as d:
+            c = os.path.join(d, "x.wav")
+            for ms in (334.0, 1500.0, 3000.0):
+                r = ritmo_vazio(); r.pistas[PISTA].som_interno = BT.NOME
+                r.pistas[PISTA].baixo_top = BT.AjustesBaixoTop(release_ms=ms)
+                EX.renderizar(r, [(0, on(45)), (4 * PPQ, off(45))], 4 * PPQ, c)
+                x, sr = sf.read(c)
+                self.assertGreater(len(x) / sr, 2.0 + ms / 1000, ms)
+                self.assertLess(np.abs(x[-441:]).max(), 1e-4, ms)
+
+
 class TesteArquivo(unittest.TestCase):
     def ida_e_volta(self, r):
         with tempfile.TemporaryDirectory() as d:

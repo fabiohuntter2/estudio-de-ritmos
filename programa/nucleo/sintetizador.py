@@ -342,10 +342,11 @@ class Sintetizador:
             self.stream = None
 
     # ------------------------------------------------------------------ offline
-    def renderizar(self, eventos_seg: list, duracao: float, bloco: int = 256) -> np.ndarray:
-        """eventos_seg: lista de (tempo_em_segundos, mido.Message). Devolve áudio estéreo (n, 2)."""
+    def renderizar(self, eventos_seg: list, duracao: float, bloco: int = 256, cauda: float = 1.0) -> np.ndarray:
+        """eventos_seg: lista de (tempo_em_segundos, mido.Message). Devolve áudio estéreo (n, 2).
+        cauda: segundos a mais, depois do fim, para as últimas notas sumirem."""
         eventos = sorted(eventos_seg, key=lambda e: e[0])
-        total = int((duracao + 1.0) * self.sr)
+        total = int((duracao + cauda) * self.sr)
         out = np.zeros((total, 2), dtype=np.float32)
         i_ev, pos = 0, 0
         while pos < total:
