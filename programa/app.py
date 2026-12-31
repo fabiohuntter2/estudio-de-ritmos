@@ -14,11 +14,13 @@ import threading
 import time
 import tkinter as tk
 import traceback
+from dataclasses import replace
 from tkinter import ttk, filedialog, messagebox, simpledialog
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from nucleo import acordes as AC
+from nucleo import baixo_top as BT
 from nucleo import exportar as EX
 from nucleo import midi_io
 from nucleo import vst as VST
@@ -26,6 +28,7 @@ from nucleo.ritmo import (COMPASSO, PECAS_BATERIA, PPQ, SECOES, SEMI, SONS_INTER
                           ler_midi, notas_da_deteccao, ritmo_demo, ritmo_vazio)
 from nucleo.sintetizador import Sintetizador
 from nucleo.tocador import MaoEsquerda, Tocador
+from painel_baixo_top import PainelBaixoTop
 
 VERSAO = "0.1"
 SOM_INTERNO = "Som interno (placa de som)"
@@ -380,6 +383,7 @@ class App:
             self.saida_midi.fechar()
             self.saida_midi = None
         self.tocador.remover_saida(self.synth.enviar)
+        self.synth.soltar_tudo()
         if escolha == SOM_INTERNO:
             self.tocador.adicionar_saida(self.synth.enviar)
             self._msg("Saída: som interno.")
@@ -914,8 +918,8 @@ class App:
             w["faixa"] = tk.StringVar()
             ttk.Entry(f, textvariable=w["faixa"], width=7).grid(row=r, column=3, padx=4)
             w["som"] = tk.StringVar()
-            ttk.Combobox(f, textvariable=w["som"], values=SONS_INTERNOS, state="readonly", width=9).grid(row=r, column=4, padx=4)
-            w["lbl_vst"] = ttk.Label(f, text="—", width=16)
+            ttk.Combobox(f, textvariable=w["som"], values=SONS_INTERNOS, state="readonly", width=10).grid(row=r, column=4, padx=4)
+            w["lbl_vst"] = ttk.Label(f, text="—", width=12)
             w["lbl_vst"].grid(row=r, column=5, sticky="w", padx=4)
             bf = ttk.Frame(f)
             bf.grid(row=r, column=6, sticky="w")
@@ -927,7 +931,7 @@ class App:
             w["vol"] = tk.DoubleVar()
             ttk.Scale(f, from_=0, to=1, variable=w["vol"], length=90).grid(row=r, column=8, padx=4)
             w["mudo"] = tk.BooleanVar()
-            ttk.Checkbutton(f, variable=w["mudo"]).grid(row=r, column=9)
+            ttk.Checkbutton(f, variable=w["mudo"]).grid(row=r, column=9, sticky="w", padx=4)
             for chave in ("nome", "regra", "canal", "faixa", "som", "vol", "mudo"):
                 w[chave].trace_add("write", lambda *_a, i=i: self._inst_mudou(i))
             self.linhas_inst.append(w)
@@ -939,6 +943,11 @@ class App:
         self.lbl_vst_info = ttk.Label(f, style="Dica.TLabel",
                                       text="" if VST.DISPONIVEL else "Biblioteca 'pedalboard' não instalada: VSTs desativados.")
         self.lbl_vst_info.grid(row=13, column=0, columnspan=10, sticky="w")
+        f.columnconfigure(9, weight=1)
+        self._bt_pista: int | None = None
+        self._bt_prova = None
+        self.painel_bt = PainelBaixoTop(f, COR, self._bt_mudou, self._bt_ativar, self._bt_ouvir, self._bt_escolher)
+        self.painel_bt.grid(row=14, column=0, columnspan=10, sticky="ew", pady=(8, 0))
         self._carregando_inst = False
 
     def _preencher_instrumentos(self):
@@ -955,6 +964,7 @@ class App:
             w["vol"].set(p.volume)
             w["mudo"].set(p.mudo)
         self._carregando_inst = False
+        self._bt_mostrar()
 
     def _inst_mudou(self, i):
         if self._carregando_inst:
@@ -978,6 +988,65 @@ class App:
             return
         self.synth.configurar_de_ritmo(self.ritmo)
         self._marcar()
+        self._bt_mostrar()
+
+    # ---- painel do BAIXO TOP
+    def _bt_pistas(self):
+        return [i for i, p in enumerate(self.ritmo.pistas) if p.som_interno == BT.NOME]
+
+    def _bt_mostrar(self):
+        usam = self._bt_pistas()
+        if self._bt_pista not in usam:
+            self._bt_pista = usam[0] if usam else None
+        if self._bt_pista is None:
+            return self.painel_bt.mostrar([], None)
+        p = self.ritmo.pistas[self._bt_pista]
+        aviso = f"Esta pista tem o VST {VST.nome_curto(p.vst)}: ele toca no lugar do BAIXO TOP no WAV." if p.vst else ""
+        self.painel_bt.mostrar([f"{i + 1}. {self.ritmo.pistas[i].nome}" for i in usam], usam.index(self._bt_pista),
+                               p.volume, p.baixo_top, p.faixa, aviso)
+
+    def _bt_escolher(self, k):
+        self._bt_pista = self._bt_pistas()[k]
+        self._bt_mostrar()
+
+    def _bt_ativar(self):
+        i = next((k for k, p in enumerate(self.ritmo.pistas) if p.regra == AC.FUNDAMENTAL), 2)
+        self._bt_pista = i
+        self.linhas_inst[i]["som"].set(BT.NOME)                     # segue o caminho normal da tabela
+        self._msg(f"BAIXO TOP na pista {i + 1}: {self.ritmo.pistas[i].nome}.")
+
+    def _bt_mudou(self, campo, valor):
+        if self._bt_pista is None:
+            return
+        if campo == "volume":                                       # é o mesmo volume da tabela
+            self.linhas_inst[self._bt_pista]["vol"].set(valor)
+            return
+        p = self.ritmo.pistas[self._bt_pista]
+        if campo == "padrao":
+            p.baixo_top = None
+        else:
+            p.baixo_top = replace(p.baixo_top or BT.PADRAO, **{campo: valor})
+        self.synth.configurar_de_ritmo(self.ritmo)
+        self._marcar()
+        self._bt_mostrar()
+
+    def _bt_ouvir(self):
+        import mido
+        p = self.ritmo.pistas[self._bt_pista]
+        if not self.audio_ok:
+            return self._msg("Sem placa de som disponível: não dá para ouvir agora.")
+        if p.mudo or p.volume <= 0:
+            return self._msg("Esta pista está muda ou com volume zero.")
+        if self._bt_prova:
+            self.root.after_cancel(self._bt_prova[0])
+            self._bt_prova[1]()
+        nota = AC.transpor_nota(36, p.regra, tuple(p.faixa), self.tocador.acorde or AC.ACORDE_PADRAO)
+        self.synth.enviar(mido.Message("note_on", channel=p.canal, note=nota, velocity=110))
+
+        def soltar(canal=p.canal):
+            self._bt_prova = None
+            self.synth.enviar(mido.Message("note_off", channel=canal, note=nota))
+        self._bt_prova = (self.root.after(900, soltar), soltar)
 
     def _escolher_vst(self, i):
         if not VST.DISPONIVEL:

@@ -175,7 +175,8 @@ def renderizar(ritmo: Ritmo, eventos: list, total_ticks: int, caminho_wav: str,
             except Exception as e:
                 usados[cfg.nome] = f"som interno (VST falhou: {e})"
         if audio is None:
-            s = Sintetizador({cfg.canal: (cfg.som_interno, cfg.volume)}, sr)
+            s = Sintetizador({cfg.canal: (cfg.som_interno, cfg.volume)}, sr,
+                              {cfg.canal: cfg.baixo_top} if cfg.baixo_top else None)
             s.volume_geral = 1.0
             audio = s.renderizar(evs, duracao)
             usados.setdefault(cfg.nome, "som interno: " + cfg.som_interno)
