@@ -14,6 +14,7 @@ from __future__ import annotations
 import mido
 import numpy as np
 
+from . import baixo_top as BT
 from .acordes import ACORDE, FUNDAMENTAL, MELODIA, ACORDE_PADRAO, parse_acorde, transpor_nota
 from .ritmo import PPQ, Ritmo, SECOES
 
@@ -157,7 +158,10 @@ def renderizar(ritmo: Ritmo, eventos: list, total_ticks: int, caminho_wav: str,
     bpm = bpm or ritmo.bpm
     seg = lambda tick: tick / PPQ * 60 / bpm
     duracao = seg(total_ticks)
-    n_total = int((duracao + 2.0) * sr)
+    # o release do BAIXO TOP pode passar de 1 s: o WAV espera a última nota sumir
+    cauda = max([1.0] + [(p.baixo_top or BT.PADRAO).release_ms / 1000 + 0.05
+                         for p in ritmo.pistas if p.som_interno == BT.NOME])
+    n_total = int((duracao + cauda + 1.0) * sr)
     mix = np.zeros((n_total, 2), dtype=np.float32)
     usados = {}
     pistas_com_notas = [p for p in ritmo.pistas if any(m.channel == p.canal for _, m in eventos)]
@@ -175,15 +179,16 @@ def renderizar(ritmo: Ritmo, eventos: list, total_ticks: int, caminho_wav: str,
             except Exception as e:
                 usados[cfg.nome] = f"som interno (VST falhou: {e})"
         if audio is None:
-            s = Sintetizador({cfg.canal: (cfg.som_interno, cfg.volume)}, sr)
+            s = Sintetizador({cfg.canal: (cfg.som_interno, cfg.volume)}, sr,
+                              {cfg.canal: cfg.baixo_top} if cfg.baixo_top else None)
             s.volume_geral = 1.0
-            audio = s.renderizar(evs, duracao)
+            audio = s.renderizar(evs, duracao, cauda=cauda)
             usados.setdefault(cfg.nome, "som interno: " + cfg.som_interno)
         n = min(len(audio), n_total)
         mix[:n] += audio[:n].astype(np.float32)
     pico = float(np.max(np.abs(mix))) or 1.0
     mix = mix / pico * 0.89
-    corte = int((duracao + 1.2) * sr)
+    corte = int((duracao + cauda + 0.2) * sr)
     sf.write(caminho_wav, mix[:corte], sr)
     if progresso:
         progresso(1.0, "pronto")

@@ -80,7 +80,29 @@ app.abas.select(2)
 foto(root, "4_instrumentos")
 app.linhas_inst[2]["som"].set("orgao"); root.update()
 checar(app.ritmo.pistas[2].som_interno == "orgao", "mudar som interno da pista 3")
-app.linhas_inst[2]["som"].set("baixo")
+app.linhas_inst[2]["som"].set("baixo"); root.update()
+
+# ---- painel do BAIXO TOP
+checar(not app.painel_bt.ligado, "painel do BAIXO TOP desligado quando ninguém usa o timbre")
+foto(root, "4a_baixo_top_desligado")
+app.painel_bt.btn.invoke(); root.update()
+checar(app.ritmo.pistas[2].som_interno == "BAIXO TOP" and app.painel_bt.ligado, "ativar o BAIXO TOP na pista de baixo")
+bt = app.painel_bt.botoes
+bt["release_ms"]._mudar(400.0); bt["sustentacao"]._mudar(0.5); bt["volume"]._mudar(0.65)
+app.painel_bt.b_mais.invoke(); root.update()
+aj = app.ritmo.pistas[2].baixo_top
+checar((aj.release_ms, aj.sustentacao, aj.oitava) == (400.0, 0.5, 1), "botões mudam os ajustes da pista")
+checar(app.ritmo.pistas[2].volume == 0.65 and abs(app.linhas_inst[2]["vol"].get() - 0.65) < 1e-9,
+       "volume do painel = volume da tabela")
+checar(app.synth.baixo_top[10] == aj, "sintetizador recebeu os ajustes")
+foto(root, "4b_baixo_top")
+root.geometry("1060x680"); root.update()
+foto(root, "4c_baixo_top_janela_minima")
+pb = app.painel_bt
+checar(pb.winfo_rooty() + pb.winfo_height() <= app.status.winfo_rooty()
+       and pb.b_padrao.winfo_rootx() + pb.b_padrao.winfo_width() <= root.winfo_rootx() + root.winfo_width(),
+       "painel cabe inteiro na janela mínima")
+root.geometry("1280x800"); root.update()
 
 # ---- Aba 4: tocar (relógio real, saída capturada)
 app.abas.select(3)
@@ -109,6 +131,7 @@ app.caminho = caminho
 app.salvar()
 r2 = A.Ritmo.abrir(caminho)
 checar(r2.para_dict() == app.ritmo.para_dict(), "salvar e abrir .ritmo (idêntico)")
+checar(r2.pistas[2].baixo_top == aj and r2.pistas[2].som_interno == "BAIXO TOP", "ajustes do BAIXO TOP voltam ao abrir")
 
 # ---- abrir estilo Yamaha real e um 3/4
 app.alterado = False

@@ -3,7 +3,8 @@
 Recebe mensagens MIDI (mido) e mistura vozes pré-geradas. Serve para:
   - tocar ao vivo pela placa de som (sounddevice), e
   - renderizar offline para WAV (mesmo motor).
-Os timbres são simples — o som de verdade vem do Kontakt/VST.
+Os timbres são simples — o som de verdade vem do Kontakt/VST. A exceção é o BAIXO TOP (baixo_top.py),
+calculado na hora, bloco a bloco.
 """
 from __future__ import annotations
 
@@ -11,6 +12,8 @@ import threading
 from functools import lru_cache
 
 import numpy as np
+
+from . import baixo_top as BT
 
 SR = 44100
 _rng = np.random.default_rng(3)
@@ -160,19 +163,29 @@ def som_tonal(tipo: str, nota: int) -> np.ndarray:
     return x.astype(np.float32)
 
 
-GANHO_TIPO = {"bateria": 0.9, "baixo": 0.8, "violao": 0.35, "piano": 0.35, "pad": 0.22,
+GANHO_TIPO = {"bateria": 0.9, "baixo": 0.8, BT.NOME: 0.74, "violao": 0.35, "piano": 0.35, "pad": 0.22,
               "sanfona": 0.3, "metais": 0.3, "orgao": 0.3}
 RELEASE = {"pad": 0.5, "sanfona": 0.12, "metais": 0.12, "orgao": 0.08}
 
 
 class _Voz:
-    __slots__ = ("buf", "pos", "ganho", "canal", "nota", "solta", "rel_total", "rel_rest")
+    __slots__ = ("buf", "pos", "ganho", "canal", "nota", "solta", "rel_total", "rel_rest", "rel_nivel")
 
     def __init__(self, buf, ganho, canal, nota):
         self.buf, self.pos, self.ganho = buf, 0, ganho
         self.canal, self.nota = canal, nota
         self.solta = False
         self.rel_total = self.rel_rest = 0
+        self.rel_nivel = 1.0             # ganho no instante em que a nota foi solta
+
+    @property
+    def sem_fim(self) -> bool:
+        """Nota calculada na hora (BAIXO TOP): soa até receber o note_off."""
+        return isinstance(self.buf, BT.OsciladorBaixoTop)
+
+    def curva(self, resto):
+        """Ganho do release; resto vai de 1 a 0."""
+        return self.rel_nivel * (BT.curva_release(resto) if self.sem_fim else resto)
 
 
 class Sintetizador:
@@ -180,9 +193,10 @@ class Sintetizador:
 
     MAX_VOZES = 96
 
-    def __init__(self, canais: dict | None = None, sr: int = SR):
+    def __init__(self, canais: dict | None = None, sr: int = SR, baixo_top: dict | None = None):
         self.sr = sr
         self.canais = canais or {}
+        self.baixo_top = baixo_top or {}         # canal -> AjustesBaixoTop
         self.vozes: list[_Voz] = []
         self.lock = threading.Lock()
         self.stream = None
@@ -193,6 +207,7 @@ class Sintetizador:
 
     def ligar_vst(self, canal: int, instrumento):
         with self.lock:
+            self._soltar_vozes(canal)            # o note_off destas notas iria para o VST
             self.vsts[canal] = instrumento
             self._fila_vst[canal] = []
 
@@ -204,7 +219,18 @@ class Sintetizador:
     def configurar_de_ritmo(self, ritmo):
         c = {p.canal: (p.som_interno, 0.0 if p.mudo else p.volume) for p in ritmo.pistas}
         c.setdefault(0, ("piano", 0.7))                      # mão direita
+        self.baixo_top = {p.canal: p.baixo_top for p in ritmo.pistas if p.baixo_top}
         self.canais = c
+
+    def soltar_tudo(self):
+        """Encerra as notas do som interno (ex.: a saída mudou e os note_off não chegam mais aqui)."""
+        with self.lock:
+            self._soltar_vozes()
+
+    def _soltar_vozes(self, canal: int | None = None):
+        for v in self.vozes:
+            if canal is None or v.canal == canal:
+                self._soltar(v, 0.05)
 
     def enviar(self, msg):
         tipo = msg.type
@@ -216,53 +242,66 @@ class Sintetizador:
             som, vol = self.canais.get(msg.channel, ("piano", 0.7))
             if vol <= 0:
                 return
-            buf = som_bateria(msg.note) if som == "bateria" else som_tonal(som, msg.note)
+            if som == BT.NOME:
+                buf = BT.OsciladorBaixoTop(msg.note, self.baixo_top.get(msg.channel, BT.PADRAO), self.sr)
+            else:
+                buf = som_bateria(msg.note) if som == "bateria" else som_tonal(som, msg.note)
             g = (msg.velocity / 127) ** 1.5 * vol * GANHO_TIPO.get(som, 0.4)
             with self.lock:
                 if som == "bateria" and msg.note in (42, 44):         # chimbal fechado corta o aberto
                     for v in self.vozes:
                         if v.canal == msg.channel and v.nota == 46:
                             self._soltar(v, 0.03)
+                if som == BT.NOME:                                    # a mesma nota de novo: a cauda da
+                    for v in self.vozes:                              # anterior cancelaria parte do ataque
+                        if v.canal == msg.channel and v.nota == msg.note and v.sem_fim:
+                            self._soltar(v, 0.012)
                 self.vozes.append(_Voz(buf, g, msg.channel, msg.note))
                 if len(self.vozes) > self.MAX_VOZES:
                     self.vozes.pop(0)
         elif tipo == "note_off" or (tipo == "note_on" and msg.velocity == 0):
             som, _ = self.canais.get(msg.channel, ("piano", 0.7))
-            if som == "bateria":
-                return                                               # bateria toca até o fim
             with self.lock:
                 for v in self.vozes:
                     if v.canal == msg.channel and v.nota == msg.note and not v.solta:
-                        self._soltar(v, RELEASE.get(som, 0.18))
+                        if v.sem_fim:                                # vale mesmo se o som da pista já mudou
+                            self._soltar(v, self.baixo_top.get(msg.channel, BT.PADRAO).release_ms / 1000)
+                        elif som != "bateria":                       # bateria toca até o fim
+                            self._soltar(v, RELEASE.get(som, 0.18))
         elif tipo == "control_change" and msg.control in (120, 123):
             with self.lock:
-                for v in self.vozes:
-                    if v.canal == msg.channel:
-                        self._soltar(v, 0.05)
+                self._soltar_vozes(msg.channel)
 
     def _soltar(self, v, segundos):
+        n = max(1, int(segundos * self.sr))
+        if v.solta:                                # já estava caindo: só acelera, sem pular de volume
+            if v.rel_rest <= n:
+                return
+            v.rel_nivel = float(v.curva(v.rel_rest / v.rel_total))
         v.solta = True
-        v.rel_total = v.rel_rest = max(1, int(segundos * self.sr))
+        v.rel_total = v.rel_rest = n
 
     def misturar(self, frames: int) -> np.ndarray:
         out = np.zeros(frames, dtype=np.float32)
         with self.lock:
             vivas = []
             for v in self.vozes:
-                fim = min(len(v.buf), v.pos + frames)
+                sem_fim = v.sem_fim
+                fim = v.pos + frames if sem_fim else min(len(v.buf), v.pos + frames)
                 n = fim - v.pos
                 if n <= 0:
                     continue
-                trecho = v.buf[v.pos:fim] * v.ganho
+                trecho = (v.buf.bloco(v.pos, n) if sem_fim else v.buf[v.pos:fim]) * v.ganho
                 if v.solta:
                     k = min(n, v.rel_rest)
                     env = np.zeros(n, dtype=np.float32)
-                    env[:k] = np.linspace(v.rel_rest, v.rel_rest - k, k, endpoint=False) / v.rel_total
+                    env[:k] = v.curva(np.linspace(v.rel_rest, v.rel_rest - k, k, endpoint=False) / v.rel_total)
                     trecho = trecho * env
                     v.rel_rest -= k
                 out[:n] += trecho
                 v.pos = fim
-                if v.pos < len(v.buf) and not (v.solta and v.rel_rest <= 0):
+                acabou = v.buf.acabou(v.pos) if sem_fim else v.pos >= len(v.buf)
+                if not acabou and not (v.solta and v.rel_rest <= 0):
                     vivas.append(v)
             self.vozes = vivas
         est = np.stack([out, out], axis=1)
@@ -303,10 +342,11 @@ class Sintetizador:
             self.stream = None
 
     # ------------------------------------------------------------------ offline
-    def renderizar(self, eventos_seg: list, duracao: float, bloco: int = 256) -> np.ndarray:
-        """eventos_seg: lista de (tempo_em_segundos, mido.Message). Devolve áudio estéreo (n, 2)."""
+    def renderizar(self, eventos_seg: list, duracao: float, bloco: int = 256, cauda: float = 1.0) -> np.ndarray:
+        """eventos_seg: lista de (tempo_em_segundos, mido.Message). Devolve áudio estéreo (n, 2).
+        cauda: segundos a mais, depois do fim, para as últimas notas sumirem."""
         eventos = sorted(eventos_seg, key=lambda e: e[0])
-        total = int((duracao + 1.0) * self.sr)
+        total = int((duracao + cauda) * self.sr)
         out = np.zeros((total, 2), dtype=np.float32)
         i_ev, pos = 0, 0
         while pos < total:

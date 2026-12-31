@@ -3,10 +3,11 @@ from __future__ import annotations
 
 import json
 import math
-from dataclasses import dataclass, field, asdict
+from dataclasses import dataclass, field, fields, asdict
 
 import mido
 
+from . import baixo_top as BT
 from .acordes import BYPASS, FUNDAMENTAL, ACORDE, MELODIA, Acorde, TECLA_ALTA_PADRAO
 
 PPQ = 480
@@ -26,7 +27,7 @@ SECOES = ["Intro A", "Intro B", "Intro C",
           "Break",
           "Final A", "Final B", "Final C"]
 
-SONS_INTERNOS = ["bateria", "baixo", "violao", "piano", "pad", "sanfona", "metais", "orgao"]
+SONS_INTERNOS = ["bateria", "baixo", BT.NOME, "violao", "piano", "pad", "sanfona", "metais", "orgao"]
 
 # Peças de bateria/percussão (General MIDI) — linhas do editor de bateria
 PECAS_BATERIA = [
@@ -60,6 +61,24 @@ class ConfigPista:
     volume: float = 0.8
     mudo: bool = False
     mapa: dict = field(default_factory=dict)   # só bateria: nota GM -> nota da biblioteca
+    baixo_top: BT.AjustesBaixoTop | None = None   # ajustes do timbre BAIXO TOP (None = padrão)
+
+    def para_dict(self) -> dict:
+        d = asdict(self)
+        if self.baixo_top is None:             # quem não usa o timbre continua com o arquivo de sempre
+            del d["baixo_top"]
+        return d
+
+    @staticmethod
+    def de_dict(d: dict) -> "ConfigPista":
+        conhecidos = {f.name for f in fields(ConfigPista)}
+        d = {k: v for k, v in d.items() if k in conhecidos}      # ignora campos de versões futuras
+        d["faixa"] = tuple(d.get("faixa", (0, 127)))
+        bt = d.get("baixo_top")
+        if d.get("som_interno") == BT.NOME_ANTIGO_24:
+            d["som_interno"], bt = BT.NOME, {"oitava": -2, **(bt or {})}
+        d["baixo_top"] = None if bt is None else BT.AjustesBaixoTop.de_dict(bt)
+        return ConfigPista(**d)
 
     def nota_saida(self, n: int) -> int:
         return int(self.mapa.get(str(n), self.mapa.get(n, n)))
@@ -195,17 +214,13 @@ class Ritmo:
         return {
             "formato": "estudio-ritmos", "versao": 2,
             "nome": self.nome, "bpm": self.bpm, "compasso": list(self.compasso),
-            "pistas": [asdict(p) for p in self.pistas],
+            "pistas": [p.para_dict() for p in self.pistas],
             "secoes": secoes,
         }
 
     @staticmethod
     def de_dict(d: dict) -> "Ritmo":
-        pistas = []
-        for p in d["pistas"]:
-            p = dict(p)
-            p["faixa"] = tuple(p.get("faixa", (0, 127)))
-            pistas.append(ConfigPista(**p))
+        pistas = [ConfigPista.de_dict(p) for p in d["pistas"]]
         secoes = {}
         for nome in SECOES:
             s = d.get("secoes", {}).get(nome)
